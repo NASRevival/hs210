@@ -18,6 +18,29 @@ earlier experimental network trigger. It has been checked on synthetic
 disk files. The exact fresh-disk conversion and serial commands must
 still be trialled on your hardware.
 
+### How the lab unit got here
+
+We first brought up Debian as a QTS chroot. That proved armel userspace
+and key-only login while retaining the original SSH server. The QTS
+kernel needed additional compatibility work. Native boot replaced that
+intermediate stage. None of its QPKG scripts are needed in this build.
+
+The original boot command copied only 2 MiB for its kernel. The combined
+kernel, rescue system and device tree exceeded that window. We kept
+U-Boot and made it read an image from SATA. During the first trial we
+mapped a contiguous file on the original mirror to physical sectors and
+verified both copies. An experimental ping trigger timed out. The
+regular SATA boot entry worked and the initramfs deliberately stopped in
+RAM when it found old MD metadata. After verifying writable SSH we
+separated the old data array and reserved an unpartitioned region for
+the boot images. The final system boots from ext4 without QTS.
+
+Those physical offsets depended on the old disks and their allocation.
+Moving a mapped file can invalidate the boot command. The new layout
+starts with a reserved gap and fixed addresses, avoiding that fragile
+intermediate step. The two procedures are incompatible. In particular,
+do not apply this guide's U-Boot offsets to a converted lab machine.
+
 ## 1. Inventory, backup and recovery access
 
 * Confirm the label, Marvell 88F6282, 512 MiB RAM, MAC, disk serials and
