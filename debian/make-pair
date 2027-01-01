@@ -1,0 +1,29 @@
+#!/bin/bash
+# Called inside the network-isolated test container in a new temporary directory.
+# Write only newly created regular files. Never accept device paths as arguments.
+set -euo pipefail
+[[ -f /boot-init.gz && -f /slots/autoboot.slot && -d disk/.qpkg/NASRevival/native ]]
+for file in system.img mirror.img a.btrfs b.btrfs; do
+    [[ ! -e $file && ! -L $file ]]
+done
+root=disk/.qpkg/NASRevival/native
+ln -s /boot-init.gz init.gz
+root_uuid=$(gzip -dc init.gz | cpio --quiet -i --to-stdout etc/root-uuid)
+data_uuid=$(awk '/^UUID=/ && $2 == "/srv/pbs" {print substr($1,6)}' "$root/etc/fstab")
+[[ $root_uuid =~ ^[0-9a-f-]{36}$ && $data_uuid =~ ^[0-9a-f-]{36}$ && $data_uuid != "$root_uuid" ]]
+# Use the actual partition starts and boot slots, but just 1 GiB per data member.
+truncate -s 35G system.img mirror.img
+sfdisk --quiet system.img </install/first.sfdisk
+sfdisk --quiet mirror.img </install/second.sfdisk
+python3 /install/slots.py layout system.img mirror.img
+python3 /install/slots.py empty system.img
+dd if=/slots/rescue.slot of=system.img bs=1M seek=1536 conv=notrunc status=none
+dd if=/slots/autoboot.slot of=system.img bs=1M seek=1568 conv=notrunc status=none
+printf 'hs210-native-v1\n' > "$root/etc/hs210-native-enabled"
+mke2fs -q -t ext4 -F -b 4096 -N 170000 -U "$root_uuid" -E offset=2147483648 -d disk system.img 32G
+truncate -s 1G a.btrfs b.btrfs
+mkfs.btrfs -q -K -U "$data_uuid" -d raid1 -m raid1 -s 4096 --csum crc32c a.btrfs b.btrfs
+dd if=a.btrfs of=system.img bs=1M seek=34816 conv=notrunc,sparse status=none
+dd if=b.btrfs of=mirror.img bs=1M seek=34816 conv=notrunc,sparse status=none
+python3 /install/slots.py layout system.img mirror.img
+python3 /install/slots.py verify system.img /slots

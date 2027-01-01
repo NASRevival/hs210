@@ -17,18 +17,23 @@ install -m 600 guest.pub "$root/root/.ssh/authorized_keys"
 if [[ -f $root/etc/hs210-static ]]; then
     echo '192.0.2.15/24 192.0.2.2' > "$root/etc/hs210-static"
 fi
-install -m 755 "$root/usr/bin/busybox" ram/bin/
-install -m 755 /recipe/smoke-init ram/init
-(cd ram && find . -print0 | cpio --null -o -H newc 2>/dev/null | gzip -1n > ../init.gz)
-mke2fs -q -t ext4 -F -N 170000 -d disk system.img 1024M
-extra=()
-if grep -q '^UUID=' "$root/etc/fstab"; then
-    uuid=$(awk '/^UUID=/ {print substr($1,6)}' "$root/etc/fstab")
-    truncate -s 512M left.img right.img
-    mkfs.btrfs -q -U "$uuid" -d raid1 -m raid1 left.img right.img
-    for side in left right; do
-        extra+=(-drive "if=none,id=$side,file=$side.img,format=raw" -device "virtio-blk-pci,drive=$side")
-    done
+if [[ -f /boot-init.gz ]]; then
+    /recipe/make-pair
+    extra=(-drive if=none,id=mirror,file=mirror.img,format=raw -device virtio-blk-pci,drive=mirror)
+else
+    install -m 755 "$root/usr/bin/busybox" ram/bin/
+    install -m 755 /recipe/smoke-init ram/init
+    (cd ram && find . -print0 | cpio --null -o -H newc 2>/dev/null | gzip -1n > ../init.gz)
+    mke2fs -q -t ext4 -F -N 170000 -d disk system.img 1024M
+    extra=()
+    if grep -q '^UUID=' "$root/etc/fstab"; then
+        uuid=$(awk '/^UUID=/ {print substr($1,6)}' "$root/etc/fstab")
+        truncate -s 512M left.img right.img
+        mkfs.btrfs -q -U "$uuid" -d raid1 -m raid1 left.img right.img
+        for side in left right; do
+            extra+=(-drive "if=none,id=$side,file=$side.img,format=raw" -device "virtio-blk-pci,drive=$side")
+        done
+    fi
 fi
 timeout 600 qemu-system-arm -M versatilepb -cpu arm926 -m 256M -display none -serial stdio \
     -monitor none -no-reboot -audio none -kernel /vm/zImage -dtb /vm/versatile-pb.dtb -initrd init.gz \
@@ -89,3 +94,14 @@ systemctl --failed --no-pager
 test -z "$(systemctl list-units --plain --state=failed --no-legend)"
 echo HS210_VM_OK
 GUEST
+
+if [[ -f /boot-init.gz ]]; then
+    "${client[@]}" 'sh -se' <<'GUEST'
+test "$(findmnt -rn -o MAJ:MIN /)" = "$(cat /sys/class/block/vda3/dev)"
+btrfs filesystem show /srv/pbs | grep -qw /dev/vda4
+btrfs filesystem show /srv/pbs | grep -qw /dev/vdb3
+test "$(cat /etc/hs210-native-enabled)" = hs210-native-v1
+test -x /usr/bin/proxmox-backup-manager
+echo HS210_DUAL_DISK_HANDOFF_OK
+GUEST
+fi
