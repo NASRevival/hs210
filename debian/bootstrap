@@ -1,0 +1,11 @@
+#!/bin/bash
+# Runs inside the Debian tools container, with no SSH material mounted.
+set -euo pipefail
+export LC_ALL=C
+extra=busybox-static,ca-certificates,dropbear-bin,iproute2,htop,nano,systemd,systemd-sysv,udev,dbus,systemd-timesyncd,libpam-systemd,kmod,libsgutils2-1.48,libfuse3-4,acl,btrfs-progs,e2fsprogs,fdisk,smartmontools,ethtool,procps,util-linux-extra
+debootstrap --foreign --arch=armel --variant=minbase --include="$extra" \
+    --keyring=/usr/share/keyrings/debian-archive-keyring.gpg \
+    trixie /tree https://deb.debian.org/debian
+# Exclude container device nodes, resolver settings and the self-referential proc link.
+tar --numeric-owner --exclude='./proc' --exclude='./sys' --exclude='./dev' \
+    --exclude='./etc/resolv.conf' --exclude='./etc/hostname' -C /tree -cf /out/foreign.tar .

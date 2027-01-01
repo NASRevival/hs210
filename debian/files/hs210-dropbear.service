@@ -1,0 +1,10 @@
+[Unit]
+Description=HS-210 key-only SSH on port 2222
+After=local-fs.target
+[Service]
+Type=simple
+ExecStart=/usr/sbin/dropbear -F -E -s -j -k -r /etc/dropbear/hs210-ed25519 -p 2222 -P /run/hs210-dropbear.pid
+Restart=on-failure
+RestartSec=3
+[Install]
+WantedBy=multi-user.target

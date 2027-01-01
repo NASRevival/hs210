@@ -1,0 +1,22 @@
+#!/bin/bash
+# ARM926 lab machine for Debian package configuration. Never installed on the NAS.
+set -euo pipefail
+export ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf-
+mkdir /vm /linux
+tar -xJf /usr/src/linux-source-6.12.tar.xz --strip-components=1 -C /linux
+cd /linux
+make -s versatile_defconfig
+scripts/config --set-str CMDLINE "" -d DEBUG_LL -d DEBUG_USER -d DEBUG_KERNEL -d DEBUG_FS \
+    -d DRM -d FB -d SOUND -d MODULES -d MTD -d JFFS2_FS -d CRAMFS -d ROMFS_FS \
+    -d MINIX_FS -d NFS_FS -d NFSD -d SERIAL_8250 -d EXT2_FS -d MMC -d SPI \
+    -d WLAN -d WIRELESS -d INPUT_KEYBOARD -d INPUT_MOUSE -d VT -d NEW_LEDS \
+    -e PCI -e PCI_VERSATILE -e VIRTIO_MENU -e VIRTIO_PCI -e VIRTIO_PCI_LEGACY \
+    -e VIRTIO_BLK -e HW_RANDOM -e HW_RANDOM_VIRTIO -e NET -e INET -e PACKET \
+    -e UNIX -e IPV6 -e SMC91X -e DEVTMPFS -e DEVTMPFS_MOUNT -e TMPFS \
+    -e TMPFS_POSIX_ACL -e EXT4_FS -e EXT4_FS_POSIX_ACL -e BTRFS_FS -e BTRFS_FS_POSIX_ACL \
+    -e BLK_DEV_INITRD -e RD_GZIP -e SERIAL_AMBA_PL011 -e SERIAL_AMBA_PL011_CONSOLE \
+    -e POSIX_MQUEUE -e CGROUPS -e INOTIFY_USER -e FANOTIFY -e FHANDLE -e AUTOFS_FS \
+    -e SECCOMP -e NAMESPACES -e BINFMT_SCRIPT -e CONFIGFS_FS
+make -s olddefconfig
+make -s -j8 zImage arm/versatile-pb.dtb
+cp arch/arm/boot/zImage arch/arm/boot/dts/arm/versatile-pb.dtb /vm

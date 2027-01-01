@@ -1,0 +1,17 @@
+[Unit]
+Description=Proxmox Backup API on the HS-210
+Wants=network-online.target
+After=network.target
+RequiresMountsFor=/run/proxmox-backup
+
+[Service]
+Type=notify
+ExecStart=/usr/lib/arm-linux-gnueabi/proxmox-backup/proxmox-backup-api
+ExecReload=/bin/kill -HUP $MAINPID
+PIDFile=/run/proxmox-backup/api.pid
+TimeoutStartSec=300
+Restart=on-failure
+RestartSec=8
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,19 @@
+#!/bin/sh
+mac=$(cat /etc/board-mac)
+fallback=$(cat /etc/fallback)
+until [ -e /sys/class/net/eth0 ]; do sleep 1; done
+if [ "$(cat /sys/class/net/eth0/address)" != "$mac" ]; then
+    ip link set eth0 down
+    ip link set eth0 address "$mac" || echo 'HS210 MAC adjustment failed'
+fi
+ip link set eth0 up
+while ! udhcpc -f -n -t 6 -T 3 -i eth0 -s /lease; do
+    if [ -n "$fallback" ]; then
+        ip addr flush dev eth0
+        if ip addr add "$fallback" dev eth0; then
+            echo "HS210 static fallback $fallback"
+            exit 0
+        fi
+    fi
+    sleep 5
+done

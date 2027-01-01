@@ -1,0 +1,13 @@
+[Unit]
+Description=Private RAM filesystem for PBS locks and runtime files
+Conflicts=umount.target
+Before=local-fs.target umount.target
+
+[Mount]
+Type=tmpfs
+What=tmpfs
+Where=/run/proxmox-backup
+Options=rw,nosuid,nodev,noexec,relatime,uid=34,gid=34,size=32m,nr_inodes=0,mode=755
+
+[Install]
+WantedBy=local-fs.target

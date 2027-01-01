@@ -1,0 +1,101 @@
+#!/bin/bash
+# Runs offline in the builder. The guest host key never enters an image layer.
+set -euo pipefail
+umask 022
+cd "$(mktemp -d)"
+tar --numeric-owner --xattrs --acls -xzpf /out/base.tar.gz
+test -x usr/lib/systemd/systemd
+test -x usr/sbin/dropbear
+test -s usr/lib/arm-linux-gnueabi/libsgutils2-1.48.so.2
+grep -Eq '^root:[!*]' etc/shadow
+install -d -m 700 root/.ssh etc/dropbear
+python3 /recipe/validate.py /administrator.pub root/.ssh/authorized_keys
+ssh-keygen -lf root/.ssh/authorized_keys |grep -q '(ED25519)'
+chmod 600 root/.ssh/authorized_keys
+dropbearkey -t ed25519 -f etc/dropbear/hs210-ed25519 >/dev/null
+chmod 600 etc/dropbear/hs210-ed25519
+dropbearkey -y -f etc/dropbear/hs210-ed25519 | awk '/^ssh-ed25519 / {print "hs210-native",$1,$2}' >/out/known_hosts
+test -s /out/known_hosts
+printf 'hs210-native\n' >etc/hostname
+printf '127.0.0.1 localhost\n127.0.1.1 hs210-native\n::1 localhost ip6-localhost\n' >etc/hosts
+: >etc/resolv.conf
+if [[ -n ${IP_CIDR:-} ]]; then
+    printf '%s %s\n' "$IP_CIDR" "$GATEWAY" >etc/hs210-static
+    printf 'nameserver %s\n' "$DNS" >etc/resolv.conf
+fi
+printf '# Root is supplied by the HS-210 initramfs.\n' >etc/fstab
+install -d -m 000 srv/pbs
+if [[ -n ${PBS_UUID:-} ]]; then
+    printf 'UUID=%s /srv/pbs btrfs defaults,relatime,nofail,x-systemd.device-timeout=30s,nodev,nosuid,noexec 0 0\n' "$PBS_UUID" >>etc/fstab
+fi
+rm -f etc/apt/sources.list
+mkdir -p etc/apt/sources.list.d
+cat >etc/apt/sources.list.d/debian.sources <<'SOURCES'
+Types: deb
+URIs: https://deb.debian.org/debian
+Suites: trixie trixie-updates
+Components: main
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+
+Types: deb
+URIs: https://deb.debian.org/debian-security
+Suites: trixie-security
+Components: main
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+SOURCES
+test -f "usr/share/zoneinfo/$TIME_ZONE"
+ln -sfn "/usr/share/zoneinfo/$TIME_ZONE" etc/localtime
+printf '%s\n' "$TIME_ZONE" >etc/timezone
+printf '0.0 0 0.0\n0\nUTC\n' >etc/adjtime
+units=etc/systemd/system
+mkdir -p "$units"/{multi-user.target.wants,local-fs.target.wants,sysinit.target.wants} etc/systemd/journald.conf.d
+printf '[Journal]\nStorage=volatile\nRuntimeMaxUse=12M\n' >etc/systemd/journald.conf.d/hs210.conf
+ln -sfn /dev/null "$units/serial-getty@ttyS1.service"
+ln -sfn /usr/lib/systemd/system/multi-user.target "$units/default.target"
+enable() {
+    install -m 644 "/recipe/files/$1.service" "$units/"
+    ln -sfn "../$1.service" "$units/multi-user.target.wants/$1.service"
+}
+install -m 755 /recipe/files/hs210-{net,lease,status,power} usr/local/sbin/
+enable hs210-net
+enable hs210-dropbear
+if [[ -n ${POWER_MAC:-} ]]; then
+    printf '%s\n' "$POWER_MAC" >etc/hs210-power-mac
+    enable hs210-power
+fi
+for service in systemd-timesyncd smartmontools; do test -f "usr/lib/systemd/system/$service.service"; done
+ln -sfn /usr/lib/systemd/system/systemd-timesyncd.service "$units/sysinit.target.wants/systemd-timesyncd.service"
+ln -sfn /usr/lib/systemd/system/smartmontools.service "$units/multi-user.target.wants/smartmontools.service"
+mkdir -p "$units/smartmontools.service.d"
+printf '[Unit]\nConditionPathExists=/dev/sda\n' >"$units/smartmontools.service.d/hs210.conf"
+if [[ -f /overlay.tar.gz ]]; then
+    # Only use a trusted, locally built native armel payload.
+    tar --numeric-owner --exclude='usr/lib/arm-linux-gnueabi/libsgutils2-1.48.so.2' \
+        --exclude='usr/local/sbin/hs210-pbs' -xzpf /overlay.tar.gz usr
+    for exe in usr/bin/{proxmox-backup-manager,termproxy} usr/lib/arm-linux-gnueabi/proxmox-backup/proxmox-backup-{api,proxy}; do
+        test -f "$exe" && test -x "$exe" || { echo "Missing $exe" >&2; exit 1; }
+    done
+    test -d usr/share/javascript
+    install -d -o 34 -g 34 -m 750 var/lib/proxmox-backup var/log/proxmox-backup var/cache/proxmox-backup
+    install -d -o 34 -g 34 -m 700 etc/proxmox-backup var/log/proxmox-backup/api
+    for unit in proxmox-backup proxmox-backup-proxy; do
+        enable "$unit"
+        if [[ -n ${PBS_UUID:-} ]]; then
+            install -D -m 644 /recipe/files/pbs-storage.conf "$units/$unit.service.d/hs210-pbs.conf"
+        fi
+    done
+    runtime='run-proxmox\x2dbackup.mount'
+    install -m 644 /recipe/files/pbs-runtime.mount "$units/$runtime"
+    ln -s "../$runtime" "$units/local-fs.target.wants/$runtime"
+fi
+test ! -e etc/hs210-native-enabled
+test ! -s etc/machine-id
+test ! -e var/lib/systemd/random-seed
+cp var/lib/hs210-packages.tsv /out/packages.tsv
+umask 077
+tar --numeric-owner --xattrs --acls --sort=name -cf - . | gzip -1n >/out/debian13-hs210.tar.gz
+cd /out
+sha256sum debian13-hs210.tar.gz known_hosts packages.tsv >SHA256SUMS
+chmod 600 debian13-hs210.tar.gz known_hosts packages.tsv stage.log SHA256SUMS
+chown "$1:$2" debian13-hs210.tar.gz known_hosts packages.tsv stage.log SHA256SUMS
+rm base.tar.gz

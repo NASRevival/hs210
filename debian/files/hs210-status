@@ -1,0 +1,21 @@
+#!/bin/sh
+# Read local service status. Avoid disk wakeups during SMART queries.
+set -u
+systemctl --failed --no-pager
+systemctl is-active hs210-net hs210-dropbear systemd-timesyncd smartmontools
+timedatectl status
+if [ -r /sys/class/rtc/rtc0/date ]; then
+    echo "RTC UTC $(cat /sys/class/rtc/rtc0/date) $(cat /sys/class/rtc/rtc0/time)"
+fi
+for disk in /dev/sda /dev/sdb; do
+    [ ! -b "$disk" ] || smartctl -n standby -H "$disk"
+done
+if mountpoint -q /srv/pbs; then
+    findmnt /srv/pbs
+    btrfs filesystem usage /srv/pbs
+    btrfs device stats /srv/pbs
+fi
+if [ -x /usr/bin/proxmox-backup-manager ]; then
+    systemctl is-active proxmox-backup proxmox-backup-proxy
+    proxmox-backup-manager datastore list
+fi

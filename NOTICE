@@ -1,0 +1,15 @@
+NASRevival is an independent community project. Names of products and
+manufacturers identify the hardware and software used in the experiments.
+
+The build obtains Linux, Debian, Proxmox Backup Server, pve-xtermjs,
+Dropbear and other software from their upstream repositories. Their
+respective licenses and copyright notices apply. The PBS build uses
+the NASRevival Proxmox Backup Server source tree, including its Debian
+copyright file, and packages the corresponding termproxy notice.
+Review the licenses and source distribution obligations of the exact
+components you build before redistributing any of them.
+
+Linux source and device tree   https://sources.debian.org/src/linux/
+Debian packages                https://sources.debian.org/
+Proxmox Backup Server          https://github.com/NASRevival/proxmox-backup
+pve-xtermjs                    https://git.proxmox.com/?p=pve-xtermjs.git

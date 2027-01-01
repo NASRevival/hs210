@@ -1,0 +1,60 @@
+#!/bin/bash
+# Cross-build a PBS userspace overlay for native Debian armel.
+set -euo pipefail
+umask 022
+[[ $# == 1 ]] || { echo "Usage: $0 NEW-OUTPUT-DIRECTORY" >&2; exit 2; }
+here=$(cd "$(dirname "$0")" && pwd)
+source_tree=$(realpath "${PBS_SOURCE:-$here/../../proxmox-backup}")
+builder=$(realpath "${PBS_BUILDER:-$here/../../backup-builder}")
+xterm_rev=57c1ad7c6937b7a6e42733c4938330866c36ba5c
+if [[ ! -x "$source_tree/lab/arm-build/configure" || ! -f "$source_tree/lab/arm-build/armel.patch" ]]; then
+    echo "Select a PBS_SOURCE checkout with the armel profile" >&2
+    exit 2
+fi
+if [[ ! -x "$builder/build" ]] || ! grep -q 'armv5te-unknown-linux-gnueabi' "$builder/build"; then
+    echo "Select a PBS_BUILDER checkout with the armel stage" >&2
+    exit 2
+fi
+out=$(realpath -m -- "$1")
+if [[ -e "$1" || -L "$1" || "$out" == "$here" || "$out" == "$here/"* ]]; then
+    echo "Choose a new build directory outside pbs/" >&2
+    exit 2
+fi
+mkdir -p -- "$(dirname "$out")"
+mkdir -m 700 -- "$out"
+tree=$out/src
+CONFIG_ARMEL=1 "$source_tree/lab/arm-build/configure" "$tree"
+test "$(sed -n 2p "$tree/lab/profile")" = armv5te-unknown-linux-gnueabi
+if [[ $(head -n1 "$tree/debian/changelog") != 'rust-proxmox-backup (4.2.15-1) '* ]]; then
+    echo "Use a PBS 4.2.15-1 checkout matching the web assets" >&2
+    exit 2
+fi
+if [[ -z ${PVE_XTERMJS:-} ]]; then
+    PVE_XTERMJS=$out/pve-xtermjs
+    git clone --no-checkout https://git.proxmox.com/git/pve-xtermjs.git "$PVE_XTERMJS"
+fi
+mkdir -p "$tree/target/pve-xtermjs"
+git -C "$PVE_XTERMJS" archive "$xterm_rev" .cargo termproxy |
+    tar xf - -C "$tree/target/pve-xtermjs"
+# Keep the exported termproxy independent of the enclosing PBS Cargo workspace.
+printf '\n[workspace]\n' >> "$tree/target/pve-xtermjs/termproxy/Cargo.toml"
+if [[ -n ${PBS_WEB_ASSETS:-} ]]; then
+    cp -- "$PBS_WEB_ASSETS" "$out/web-assets.tar"
+else
+    "$builder/web-assets" > "$out/web-assets.tar"
+fi
+test -s "$out/web-assets.tar"
+{
+    printf 'PBS %s\n' "$(sed -n 3p "$tree/lab/profile")"
+    printf 'backup-builder %s\n' "$(git -C "$builder" rev-parse HEAD)"
+    printf 'pve-xtermjs %s\n' "$xterm_rev"
+    (cd "$out" && sha256sum web-assets.tar)
+} > "$out/sources.txt"
+
+"$builder/build" "$tree"
+export PBS_IMAGE=${PBS_IMAGE:-nasrevival-build:armel}
+"$builder/build" "$tree" termproxy build --release
+"$builder/build" "$tree" test --release -p pbs-datastore --lib \
+    fixed_index::tests::test_grow_to_multiples_of_chunk_size | tee "$out/index-test.log"
+grep -Fq 'test fixed_index::tests::test_grow_to_multiples_of_chunk_size ... ok' "$out/index-test.log"
+"$here/package" "$out"

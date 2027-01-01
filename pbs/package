@@ -1,0 +1,28 @@
+#!/bin/bash
+# Package previously built artifacts and run the offline ARM926 smoke test.
+set -euo pipefail
+[[ $# == 1 ]] || { echo "Usage: $0 BUILD-DIRECTORY" >&2; exit 2; }
+here=$(cd "$(dirname "$0")" && pwd)
+out=$(realpath "$1")
+image=${PBS_IMAGE:-nasrevival-build:armel}
+archive=hs210-pbs-armel.tar.gz
+test -d "$out/src/target/arm-lab/armv5te-unknown-linux-gnueabi/release"
+test -s "$out/web-assets.tar"
+test -s "$out/sources.txt"
+[[ ! -e "$out/$archive" && ! -L "$out/$archive" ]] || {
+    echo "Archive already exists in $out" >&2
+    exit 1
+}
+stage=$(mktemp -d "$out/.package.XXXXXXXX")
+trap 'rm -rf "$stage"' EXIT
+docker run --network none --rm --cpus=2 --user "$(id -u):$(id -g)" \
+    -v "$out:/input:ro" -v "$stage:/output" -v "$here:/recipe:ro" \
+    --entrypoint /bin/bash "$image" /recipe/package-container
+docker run --network none --rm --cpus=2 --hostname pbs-test \
+    --tmpfs /run/proxmox-backup:rw,nosuid,nodev,noexec,size=32m,nr_inodes=0 \
+    -v "$stage/$archive:/overlay.tar.gz:ro" -v "$here/smoke-container:/smoke:ro" \
+    --entrypoint /bin/bash "$image" /smoke
+(cd "$stage" && sha256sum "$archive" > "$archive.sha256")
+mv -T "$stage/$archive.sha256" "$out/$archive.sha256"
+mv -T "$stage/$archive" "$out/$archive"
+(cd "$out" && sha256sum -c "$archive.sha256")

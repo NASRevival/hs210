@@ -1,0 +1,27 @@
+#!/bin/bash
+# Run on the workstation. Use the private key only with the local SSH client.
+set -euo pipefail
+if [[ $# != 4 || ( $1 != rescue && $1 != native ) ]]; then
+    echo 'Usage: check-ssh rescue|native HOST KEY_FILE KNOWN_HOSTS' >&2
+    exit 2
+fi
+alias_name=hs210-$1
+[[ $2 =~ ^[[:alnum:]][[:alnum:].-]*$ && -f $3 && -s $4 ]] || exit 2
+ssh -F /dev/null -p 2222 -o IdentitiesOnly=yes -i "$3" -o BatchMode=yes \
+    -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o HostKeyAlias="$alias_name" \
+    -o "UserKnownHostsFile=$4" -o GlobalKnownHostsFile=/dev/null "root@$2" \
+    "sh -se -- $1" <<'GUEST'
+test "$(id -u)" = 0
+test "$(hostname)" = "hs210-$1"
+if [ "$1" = native ]; then
+    test "$(cat /proc/1/comm)" = systemd
+    test "$(dpkg --print-architecture)" = armel
+    findmnt -rn -o OPTIONS / | grep -Eq '(^|,)rw(,|$)'
+fi
+umask 077
+f=$(mktemp /root/.hs210-check.XXXXXX)
+trap 'rm -f "$f"' EXIT
+echo writable >"$f"
+grep -qx writable "$f"
+echo "$1 ROOT_WRITE_OK"
+GUEST

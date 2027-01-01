@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+case "$interface" in eth0|eth1) ;; *) exit 1 ;; esac
+case "$1" in
+    bound|renew)
+        busybox ifconfig "$interface" "$ip" netmask "${subnet:-255.255.255.0}" up
+        if [ -n "${router:-}" ]; then
+            ip -4 route replace default via "${router%% *}" dev "$interface"
+        fi
+        : >/etc/resolv.conf
+        for ns in ${dns:-}; do
+            case "$ns" in *[!0-9.]*) continue ;; esac
+            printf 'nameserver %s\n' "$ns" >>/etc/resolv.conf
+        done ;;
+    deconfig) ip -4 addr flush dev "$interface" ;;
+esac
