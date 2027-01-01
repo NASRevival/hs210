@@ -1,0 +1,53 @@
+#!/bin/bash
+# Exercise the installer inside the Debian tools image. No device or mount access.
+# The two findmnt queries and ext4 attributes use fixtures in a private tmpfs.
+set -euo pipefail
+if [[ ${1:-} != --inside ]]; then
+    repo=$(realpath "$(dirname "$0")/..")
+    exec docker run --rm --network none --read-only --tmpfs /tmp:rw,exec,nosuid,nodev,size=32m \
+      -v "$repo/install/stage-root:/stage-root:ro" -v "$repo/tests/stage-fixture:/test:ro" \
+      hs210-public-rootfs:trixie /bin/bash /test --inside
+fi
+test -e /.dockerenv && test "$EUID" = 0
+cd "$(mktemp -d)"
+export ROOT_UUID="$(cat /proc/sys/kernel/random/uuid)"
+data_uuid=$(cat /proc/sys/kernel/random/uuid)
+mkdir bin mount out src
+cat >bin/findmnt <<'STUB'
+#!/bin/bash
+case "${!#}" in
+    FSTYPE) echo ext4 ;;
+    UUID) echo "$ROOT_UUID" ;;
+    FSROOT) echo / ;;
+    *) exit 2 ;;
+esac
+STUB
+printf '%s\n' '#!/bin/sh' 'test "$1" = +i && test -d "$2" && touch "$PWD/immutable"' >bin/chattr
+printf '%s\n' '#!/bin/sh' 'test -f "$PWD/immutable" && echo ----i-------' >bin/lsattr
+chmod +x bin/*
+export PATH="$PWD/bin:$PATH"
+ssh-keygen -q -t ed25519 -N '' -C fixture -f admin
+mkdir -p src/{etc/dropbear,root/.ssh,srv/pbs,usr/{bin,sbin,lib/systemd}}
+awk '{print $1,$2}' admin.pub >src/root/.ssh/authorized_keys
+echo fixture >src/etc/dropbear/hs210-ed25519
+chmod 600 src/root/.ssh/authorized_keys src/etc/dropbear/hs210-ed25519
+printf 'UUID=%s /srv/pbs btrfs defaults 0 0\n' "$data_uuid" >src/etc/fstab
+for f in src/usr/{sbin/dropbear,lib/systemd/systemd,bin/proxmox-backup-manager}; do
+    echo test >"$f"
+    chmod 755 "$f"
+done
+tar -C src -czf out/debian13-hs210.tar.gz .
+(cd out && sha256sum debian13-hs210.tar.gz >SHA256SUMS)
+reject() {
+    if bash /stage-root "$@" 2>/dev/null; then echo 'Expected rejection' >&2; exit 1; fi
+}
+reject mount "$data_uuid" "$ROOT_UUID" out admin.pub
+test ! -e mount/.qpkg
+mkdir bad
+reject bad "$ROOT_UUID" "$(cat /proc/sys/kernel/random/uuid)" out admin.pub
+test ! -e bad/.qpkg/NASRevival/native/etc/hs210-native-enabled
+bash /stage-root mount "$ROOT_UUID" "$data_uuid" out admin.pub
+test "$(cat mount/.qpkg/NASRevival/native/etc/hs210-native-enabled)" = hs210-native-v1
+test -e immutable
+reject mount "$ROOT_UUID" "$data_uuid" out admin.pub
+echo STAGING_FIXTURE_OK

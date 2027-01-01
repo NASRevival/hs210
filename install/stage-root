@@ -20,8 +20,14 @@ install -d -m 755 "$root"
 tar -C "$root" --numeric-owner --same-owner --acls --xattrs -xzpf "$out/$archive"
 marker=$root/etc/hs210-native-enabled
 [[ ! -e $marker && ! -L $marker ]] || die 'Unexpected boot marker'
-[[ -x $root/usr/lib/systemd/systemd && -x $root/usr/sbin/dropbear &&
-   -x $root/usr/bin/proxmox-backup-manager && -s $root/etc/dropbear/hs210-ed25519 ]] || die 'Incomplete Debian/PBS tree'
+# The workstation mount is noexec. Inspect on-disk mode bits without executing target code.
+for program in usr/lib/systemd/systemd usr/sbin/dropbear usr/bin/proxmox-backup-manager; do
+    [[ -s $root/$program && ! -L $root/$program ]] || die "Missing $program"
+    mode=$(stat -c '%a' "$root/$program")
+    (( (8#$mode & 0111) == 0111 )) || die "Missing executable bits for $program"
+done
+[[ -s $root/etc/dropbear/hs210-ed25519 && $(stat -c '%u:%a' "$root/etc/dropbear/hs210-ed25519") == 0:600 ]] ||
+    die 'Unsafe or missing host key'
 key=$root/root/.ssh/authorized_keys
 [[ $(stat -c '%u:%g:%a' "$key") == 0:0:600 && $(wc -l < "$key") == 1 ]] || die 'Unsafe authorized_keys'
 ssh-keygen -lf "$pub" >/dev/null
