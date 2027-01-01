@@ -1,13 +1,15 @@
 #!/bin/bash
 set -euo pipefail
-if (( $# != 1 && $# != 3 )); then
-    echo "Usage: debian/test OUTPUT [AUTO_BUILD SLOTS]" >&2
+if (( $# != 1 && $# != 3 )) && [[ $# != 2 || ${2:-} != --missing-mirror ]]; then
+    echo "Usage: debian/test OUTPUT [--missing-mirror | AUTO_BUILD SLOTS]" >&2
     exit 2
 fi
 out=$(realpath -e -- "$1")
 here=$(cd "$(dirname "$0")" && pwd -P)
 extra=()
-if (( $# == 3 )); then
+if (( $# == 2 )); then
+    extra+=(-e HS210_TEST_MISSING=1)
+elif (( $# == 3 )); then
     auto=$(realpath -e -- "$2")
     slots=$(realpath -e -- "$3")
     (cd "$auto" && sha256sum -c SHA256SUMS)

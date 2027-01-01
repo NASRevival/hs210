@@ -99,3 +99,24 @@ watchdog reset was performed. Wake from power-off, actual AC recovery,
 external USB media, SD cards and physical buttons still need bench testing.
 QEMU checks code paths and the userland. It cannot certify the Kirkwood
 peripherals, U-Boot environment or an individual NAS.
+
+## Public recipe checks
+
+The public sources were built separately with Debian's Linux 6.12.124
+package. The following checks used disposable keys and synthetic devices.
+
+* The Kirkwood build validated the ARM ABI, both uImage CRCs, device tree
+  and required drivers. Two decompression tests stopped at kernel entry.
+* On VersatilePB, a valid partition reached the new PID 1. Wrong UUID,
+  wrong activation marker, old RAID metadata and a RAM-only build all
+  allowed pinned root SSH and a write in RAM. A separate boot exercised
+  the rescue address fallback with no DHCP server.
+* The armel build ran an index test beyond 4 GiB, an atomic-counter test
+  and API and web interface checks. The simulated installation used two
+  sparse files with the published MBR layouts and both padded boot slots.
+  Its generated initramfs started Debian from partition 3, found both
+  mirror members, passed the root SSH write test and served the PBS web UI.
+  QEMU used an ARM926 lab kernel and emulated storage and networking.
+* With both data members withheld, systemd reached running state and
+  root SSH remained writable. Both PBS units were skipped by their mount
+  condition, and the empty underlying directory remained unused.

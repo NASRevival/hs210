@@ -113,6 +113,7 @@ and recipes. Never upload the generated directory to GitHub.
 
 ```bash
 ./debian/test "$WORK/debian" "$WORK/auto" "$WORK/slots"
+./debian/test "$WORK/debian" --missing-mirror
 ```
 
 This last test builds two disposable sparse disk files inside an isolated
@@ -125,6 +126,10 @@ systemd boot from vda3, pinned SSH, a root write, RAID1 on vda4 and vdb3,
 the PBS services and the web interface. Require
 `HS210_DUAL_DISK_HANDOFF_OK` before [moving to the hardware](INSTALL.md).
 U-Boot and the actual Kirkwood hardware remain separate bench tests.
+
+The second command boots the test copy without either data member.
+Require `HS210_MISSING_SAFE`. Root SSH must work, both PBS units must
+remain inactive and the empty underlying mountpoint must stay empty.
 
 The earlier `tests/stage-fixture` check exercises the marker and
 installer rejection paths with fake mount and filesystem attribute

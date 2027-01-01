@@ -142,3 +142,16 @@ host pin.
   independent SSH login does not configure PBS credentials. The API listens locally on TCP
   82 and the proxy on TCP 8007. Keep the device on a trusted network. No datastore, user
   tokens or schedules are created by this build.
+
+## Combined boot and missing-storage tests
+
+When the build contains a PBS payload and a Btrfs filesystem UUID, run
+the two additional tests in [the main build guide](../BUILD.md#4-check-the-combined-handoff-before-installation).
+
+* `./debian/test OUTPUT AUTO_BUILD SLOTS` boots the real autoboot initramfs
+  in an ARM926 VM with disposable MBR disks. The test verifies vda3 for
+  Debian and vda4 and vdb3 for the mirrored storage.
+* `./debian/test OUTPUT --missing-mirror` deliberately withholds the two
+  Btrfs members. The guest must reach systemd running state with writable
+  SSH. Both PBS units must be skipped without starting their executables.
+  The underlying directory must remain empty.

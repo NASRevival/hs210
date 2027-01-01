@@ -26,7 +26,10 @@ else
     (cd ram && find . -print0 | cpio --null -o -H newc 2>/dev/null | gzip -1n > ../init.gz)
     mke2fs -q -t ext4 -F -N 170000 -d disk system.img 1024M
     extra=()
-    if grep -q '^UUID=' "$root/etc/fstab"; then
+    if [[ ${HS210_TEST_MISSING:-0} == 1 ]]; then
+        test -f "$root/usr/bin/proxmox-backup-manager"
+        grep -q '^UUID=' "$root/etc/fstab"
+    elif grep -q '^UUID=' "$root/etc/fstab"; then
         uuid=$(awk '/^UUID=/ {print substr($1,6)}' "$root/etc/fstab")
         truncate -s 512M left.img right.img
         mkfs.btrfs -q -U "$uuid" -d raid1 -m raid1 left.img right.img
@@ -51,7 +54,7 @@ for n in {1..100}; do
     if "${client[@]}" true 2>/dev/null; then break; fi
     sleep 2
 done
-"${client[@]}" 'sh -se' <<'GUEST'
+"${client[@]}" "sh -se -- ${HS210_TEST_MISSING:-0}" <<'GUEST'
 test "$(id -u)" = 0
 test "$(cat /proc/1/comm)" = systemd
 test "$(dpkg --print-architecture)" = armel
@@ -67,11 +70,28 @@ echo PASS >"$f"
 grep -qx PASS "$f"
 rm "$f"
 echo HS210_ROOT_SSH_OK
+if [ "$1" = 1 ]; then
+    systemctl is-system-running --wait
+    test ! -e /etc/proxmox-backup/proxy.pem
+    if mountpoint -q /srv/pbs; then exit 1; fi
+    test -z "$(ls -A /srv/pbs)"
+    for service in proxmox-backup proxmox-backup-proxy; do
+        test "$(systemctl show "$service" -p ActiveState --value)" = inactive
+        test "$(systemctl show "$service" -p ConditionResult --value)" = no
+        test -z "$(systemctl show "$service" -p ExecMainStartTimestamp --value)"
+    done
+    echo HS210_MISSING_SAFE
+    exit 0
+fi
 if grep -q '^UUID=' /etc/fstab; then
     systemctl is-active srv-pbs.mount
     test "$(findmnt -no FSTYPE /srv/pbs)" = btrfs
-    btrfs filesystem df /srv/pbs | grep -i 'data, raid1'
-    btrfs filesystem df /srv/pbs | grep -i 'metadata, raid1'
+    profiles=$(btrfs filesystem df /srv/pbs)
+    for profile in Data Metadata System; do
+        printf '%s\n' "$profiles" | grep -i "^$profile, raid1:"
+    done
+    test "$(findmnt -rn -o UUID /srv/pbs)" = "$(awk '/^UUID=/ && $2 == "/srv/pbs" {print substr($1,6)}' /etc/fstab)"
+    btrfs device stats -c /srv/pbs
     echo HS210_MIRROR_OK
 fi
 if [ -x /usr/bin/proxmox-backup-manager ]; then

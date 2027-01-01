@@ -88,12 +88,14 @@ for disk in "$FIRST" "$SECOND"; do
     name=$(lsblk -dnro KNAME "$disk")
     test "$(lsblk -dnro TYPE "$disk")" = disk
     test "$(lsblk -nrpo NAME "$disk" | wc -l)" -eq 1
-    test -z "$(lsblk -nrpo MOUNTPOINTS "$disk" | tr -d '[:space:]')"
-    test -z "$(ls -A "/sys/class/block/$name/holders")"
+    mounts=$(lsblk -nrpo MOUNTPOINTS "$disk" | tr -d '[:space:]')
+    holders=$(ls -A "/sys/class/block/$name/holders")
+    test -z "$mounts" && test -z "$holders" || exit 1
     test "$(sudo blockdev --getss "$disk")" = 512
     sectors=$(sudo blockdev --getsz "$disk")
     (( sectors > 73400320 && sectors < 4294967296 ))
-    test -z "$(sudo wipefs -n --noheadings -o TYPE "$disk")"
+    signatures=$(sudo wipefs -n --noheadings -o TYPE "$disk")
+    test -z "$signatures"
     lsblk -o NAME,MODEL,SERIAL,SIZE,TYPE,MOUNTPOINTS "$disk"
 done
 ```
@@ -119,7 +121,8 @@ DATA1="${FIRST}-part4"
 DATA2="${SECOND}-part3"
 for part in "$SYS" "$DATA1" "$DATA2"; do
     test -b "$part"
-    test -z "$(sudo wipefs -n --noheadings -o TYPE "$part")"
+    signatures=$(sudo wipefs -n --noheadings -o TYPE "$part")
+    test -z "$signatures"
 done
 sudo mkfs.ext4 -L HS210-SYSTEM -U "$ROOT_UUID" "$SYS"
 sudo mkfs.btrfs -K -L HS210-PBS -U "$PBS_UUID" -d raid1 -m raid1 \
