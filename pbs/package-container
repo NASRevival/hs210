@@ -1,0 +1,49 @@
+#!/bin/bash
+set -euo pipefail
+umask 022
+target=armv5te-unknown-linux-gnueabi
+bin=/input/src/target/arm-lab/$target/release
+lib=/usr/lib/arm-linux-gnueabi
+root=$(mktemp -d)
+service=$root$lib/proxmox-backup
+doc=$root/usr/share/doc/hs210-pbs
+mkdir -p "$root/usr/bin" "$service" "$doc"
+qemu=(qemu-arm -cpu arm926 -L / -E LD_LIBRARY_PATH="$lib")
+rlibs=("$bin"/deps/libportable_atomic-*.rlib)
+rustc --edition 2024 --target "$target" -C linker=arm-linux-gnueabi-gcc \
+    -C opt-level=2 --extern portable_atomic="${rlibs[0]}" /recipe/atomics.rs -o /tmp/atomics
+timeout 30s "${qemu[@]}" /tmp/atomics
+
+strip_arm() {
+    local src=$1 dest=$2
+    arm-linux-gnueabi-strip -o "$dest" "$src"
+    chmod 755 "$dest"
+    arm-linux-gnueabi-readelf -hA "$dest" > /tmp/abi
+    grep 'soft-float ABI' /tmp/abi
+    grep -E 'Tag_CPU_arch: v5TE$' /tmp/abi
+    "${qemu[@]}" "$lib/ld-linux.so.3" --list "$dest" |
+        awk '/^[[:space:]]*lib.*=>/ {print $1}' >> /tmp/libs
+}
+strip_arm "$bin/proxmox-backup-manager" "$root/usr/bin/proxmox-backup-manager"
+strip_arm "$bin/proxmox-termproxy" "$root/usr/bin/termproxy"
+for name in api proxy; do
+    strip_arm "$bin/proxmox-backup-$name" "$service/proxmox-backup-$name"
+done
+sort -u /tmp/libs > "$doc/runtime-libs"
+grep -qx 'libsgutils2-1.48.so.2' "$doc/runtime-libs"
+install -m 644 /input/src/debian/copyright /input/sources.txt "$doc/"
+install -m 644 /input/src/target/pve-xtermjs/termproxy/debian/copyright "$doc/termproxy-copyright"
+
+# Extract only the expected public UI directories. Never package a whole rootfs.
+tar -C "$root" --no-same-owner --no-same-permissions -xf /input/web-assets.tar \
+    usr/share/javascript/{proxmox-backup,proxmox-widget-toolkit,extjs,qrcodejs} \
+    usr/share/pve-xtermjs
+test -z "$(find "$root/usr" ! -type d ! -type f -print -quit)"
+cd "$root"
+for asset in javascript/proxmox-backup/index.hbs javascript/proxmox-backup/js/proxmox-backup-gui.js \
+    javascript/proxmox-widget-toolkit/proxmoxlib.js javascript/extjs/ext-all.js \
+    javascript/qrcodejs/qrcode.min.js pve-xtermjs/main.js; do
+    test -s "usr/share/$asset"
+done
+tar --numeric-owner --owner=0 --group=0 --mode='u+rwX,go+rX,go-w' \
+    --sort=name --mtime=@0 -cf - usr | gzip -n > /output/hs210-pbs-armel.tar.gz

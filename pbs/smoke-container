@@ -1,0 +1,35 @@
+#!/bin/bash
+# Runs only in the isolated test container with ephemeral PBS state.
+set -euo pipefail
+ulimit -c 0
+tar -C / -xzf /overlay.tar.gz
+install -d -o backup -g backup -m 0755 /run/proxmox-backup
+install -d -o backup -g backup -m 0750 /var/lib/proxmox-backup /var/lib/proxmox-backup/rrdb \
+    /var/log/proxmox-backup /var/cache/proxmox-backup
+install -d -o backup -g backup -m 0700 /var/log/proxmox-backup/api
+qemu=(qemu-arm -cpu arm926 -L / -E LD_LIBRARY_PATH=/usr/lib/arm-linux-gnueabi)
+server=/usr/lib/arm-linux-gnueabi/proxmox-backup
+wait_for() {
+    local pid=$1 url=$2
+    for attempt in {1..480}; do
+        kill -0 "$pid"
+        if curl -kfsS --noproxy '*' --max-time 3 "$url" >/tmp/body 2>/tmp/curl.log; then return; fi
+        sleep 0.5
+    done
+    cat /tmp/curl.log >&2
+    exit 1
+}
+"${qemu[@]}" "$server/proxmox-backup-api" &
+api=$!
+trap 'kill "$api" "${proxy:-$api}" 2>/dev/null || true' EXIT
+wait_for "$api" http://127.0.0.1:82/
+grep -q 'Proxmox Backup API Server' /tmp/body
+runuser -u backup -- "${qemu[@]}" "$server/proxmox-backup-proxy" &
+proxy=$!
+wait_for "$proxy" https://127.0.0.1:8007/
+grep -i 'title>.*Proxmox Backup Server' /tmp/body
+curl -kfsS --noproxy '*' --max-time 20 https://127.0.0.1:8007/js/proxmox-backup-gui.js > /tmp/gui.js
+cmp /tmp/gui.js /usr/share/javascript/proxmox-backup/js/proxmox-backup-gui.js
+timeout 30s "${qemu[@]}" /usr/bin/proxmox-backup-manager help >/tmp/manager 2>&1
+grep 'Usage:' /tmp/manager
+echo 'ARM926 API, HTTPS, UI and manager tests passed'
