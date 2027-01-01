@@ -1,0 +1,5 @@
+label: dos
+unit: sectors
+
+3 : start=4194304, size=67108864, type=83
+4 : start=71303168, type=83

@@ -24,3 +24,4 @@
 **/hostkey*
 **/zImage
 **/__pycache__/
+*.slot

@@ -1,0 +1,37 @@
+#!/bin/bash
+# Populate only a new, empty, already mounted ext4 volume. Never partition a drive.
+set -euo pipefail
+umask 077
+die() { echo "$*" >&2; exit 1; }
+[[ $# == 5 && $EUID == 0 ]] || die 'Usage as root: stage-root MOUNT EXT4_UUID BTRFS_UUID BUILD_DIR ADMIN.pub'
+mnt=$(realpath -e -- "$1")
+out=$(realpath -e -- "$4")
+pub=$(realpath -e -- "$5")
+[[ $mnt != / && $mnt != *[[:space:]]* && -d $mnt && -d $out && -f $pub ]] || die 'Invalid path'
+[[ $2 =~ ^[0-9a-f-]{36}$ && $3 =~ ^[0-9a-f-]{36}$ && $2 != "$3" ]] || die 'Invalid UUIDs'
+[[ $(findmnt -rn -M "$mnt" -o FSTYPE) == ext4 && $(findmnt -rn -M "$mnt" -o UUID) == "$2" &&
+   $(findmnt -rn -M "$mnt" -o FSROOT) == / ]] || die 'Wrong root mount or UUID'
+[[ -z $(find "$mnt" -mindepth 1 -maxdepth 1 ! -name lost+found -print -quit) ]] || die 'Need a fresh ext4 filesystem'
+# The build must be trusted. Check the named archive against its local digest.
+archive=debian13-hs210.tar.gz
+(cd "$out" && grep -E "^[a-f0-9]{64}  debian13-hs210[.]tar[.]gz$" SHA256SUMS | sha256sum --strict -c -)
+root=$mnt/.qpkg/NASRevival/native
+install -d -m 755 "$root"
+tar -C "$root" --numeric-owner --same-owner --acls --xattrs -xzpf "$out/$archive"
+marker=$root/etc/hs210-native-enabled
+[[ ! -e $marker && ! -L $marker ]] || die 'Unexpected boot marker'
+[[ -x $root/usr/lib/systemd/systemd && -x $root/usr/sbin/dropbear &&
+   -x $root/usr/bin/proxmox-backup-manager && -s $root/etc/dropbear/hs210-ed25519 ]] || die 'Incomplete Debian/PBS tree'
+key=$root/root/.ssh/authorized_keys
+[[ $(stat -c '%u:%g:%a' "$key") == 0:0:600 && $(wc -l < "$key") == 1 ]] || die 'Unsafe authorized_keys'
+ssh-keygen -lf "$pub" >/dev/null
+awk 'NR==1 && $1=="ssh-ed25519" {print $1,$2}' "$pub" | cmp - "$key" || die 'Wrong administrator key'
+grep -Eq "^UUID=$3[[:space:]]+/srv/pbs[[:space:]]+btrfs[[:space:]]" "$root/etc/fstab" || die 'PBS mount mismatch'
+[[ -d $root/srv/pbs && ! -L $root/srv/pbs && -z $(ls -A "$root/srv/pbs") ]] || die 'Expected empty PBS mountpoint'
+chmod 000 "$root/srv/pbs"
+chattr +i "$root/srv/pbs"
+lsattr -d "$root/srv/pbs" | awk '$1 ~ /i/ {ok=1} END{exit !ok}' || die 'Missing immutable flag'
+sync -f "$mnt"
+printf 'hs210-native-v1\n' > "$marker"
+sync -f "$mnt"
+echo 'Native root staged. Unmount cleanly and test the rescue slot first.'
