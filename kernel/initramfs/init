@@ -1,0 +1,110 @@
+#!/bin/sh
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin HOME=/root TERM=linux LC_ALL=C
+umask 077
+mount -t devtmpfs devtmpfs /dev
+exec </dev/console >/dev/console 2>&1
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mkdir -p /dev/pts /dev/shm /md /newroot
+mount -t devpts -o mode=620 devpts /dev/pts
+mount -t tmpfs -o mode=1777,nosuid,nodev,size=16m tmpfs /tmp
+mount -t tmpfs -o mode=755,nosuid,nodev,size=48m tmpfs /run
+compat=$(tr '\000' '\n' </proc/device-tree/compatible)
+case "$compat" in
+    *qnap,hs-210*|*qnap,hs210*)
+        part=sda3
+        if [ -c /dev/ttyS1 ] && (
+            stty 19200 raw cs8 -cstopb -parenb -crtscts clocal -echo <&3 &&
+            printf 'g' >&3 && sleep 1
+        ) 3<>/dev/ttyS1; then
+            echo 'HS210 PIC watchdog disable byte sent'
+        else
+            echo 'HS210 WARNING: cannot send PIC watchdog disable byte'
+        fi ;;
+    *arm,versatile-pb*) part=vda3 ;;
+    *) part= ;;
+esac
+volume_uuid=$(cat /etc/root-uuid)
+[ -n "$volume_uuid" ] || part=
+root=/md/.qpkg/NASRevival/native
+marker=$root/etc/hs210-native-enabled
+moved=
+volume_mounted=no
+bound=no
+
+valid_root() {
+    [ "$(readlink -f "$root")" = "$root" ] || return 1
+    [ -f "$marker" ] && [ "$(readlink -f "$marker")" = "$marker" ] || return 1
+    if ! printf 'hs210-native-v1\n' | cmp -s - "$marker"; then
+        printf 'hs210-native-v1' | cmp -s - "$marker" || return 1
+    fi
+    for d in dev sys run proc; do
+        [ -d "$root/$d" ] && [ ! -L "$root/$d" ] || return 1
+    done
+    chroot "$root" /bin/sh -c 'test -f /sbin/init && test -x /sbin/init'
+}
+
+autoboot() {
+    stage='RAM-only build or unknown board'
+    [ -n "$part" ] || return 1
+    stage='runtime mounts'
+    grep -q '^tmpfs /run tmpfs ' /proc/mounts || return 1
+    stage='partition missing'
+    tries=0
+    while [ ! -b "/dev/$part" ]; do
+        tries=$((tries+1))
+        [ "$tries" -le 25 ] || return 1
+        sleep 1
+    done
+    device="/dev/$part"
+    echo "HS210 checking $device"
+    stage='MD metadata or device in use'
+    [ "$(cat "/sys/class/block/$part/partition")" = 3 ] || return 1
+    [ -d "/sys/class/block/$part/holders" ] && [ -z "$(ls -A "/sys/class/block/$part/holders")" ] || return 1
+    /sbin/mdadm --examine "$device" >/run/md-probe 2>&1
+    [ "$?" = 1 ] && grep -q 'No md superblock detected' /run/md-probe || return 1
+    stage='ambiguous or non-ext4 signature'
+    type=$(/sbin/blkid -p -s TYPE -o value "$device") && [ "$type" = ext4 ] || return 1
+    stage='wrong UUID'
+    uuid=$(/sbin/blkid -p -s UUID -o value "$device") && [ "$uuid" = "$volume_uuid" ] || return 1
+    stage='read-only ext4 inspection'
+    mount -t ext4 -o ro,noload "$device" /md || return 1
+    volume_mounted=yes
+    stage='marker, init or root layout'
+    valid_root || return 1
+    umount /md || return 1
+    volume_mounted=no
+    stage='read-write ext4 mount'
+    mount -t ext4 -o rw "$device" /md || return 1
+    volume_mounted=yes
+    stage='root after journal replay'
+    valid_root || return 1
+    stage='bind native root'
+    mount -o bind "$root" /newroot || return 1
+    bound=yes
+    umount /md || return 1
+    volume_mounted=no
+    for d in sys dev run proc; do
+        stage="move /$d"
+        mount -o move "/$d" "/newroot/$d" || return 1
+        moved="$d $moved"
+    done
+    echo "HS210 native root verified on $device, starting /sbin/init"
+    umask 022
+    export HOME=/
+    exec /bin/switch_root /newroot /sbin/init
+}
+
+autoboot
+echo "HS210 RESCUE: $stage"
+for d in $moved; do mount -o move "/newroot/$d" "/$d"; done
+[ "$bound" != yes ] || umount /newroot
+[ "$volume_mounted" != yes ] || umount /md
+hostname hs210-rescue
+ip link set lo up
+setsid /sbin/rescue-network &
+echo 'HS210 key-only SSH on TCP 2222, no automatic reboot'
+while :; do
+    /sbin/dropbear -F -E -s -j -k -r /etc/dropbear/key -p 2222 -P /run/dropbear.pid
+    sleep 3
+done

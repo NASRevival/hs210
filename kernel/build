@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""Build a board-specific image in an isolated container."""
+import argparse
+import base64
+import ipaddress
+import os
+from pathlib import Path
+import re
+import subprocess
+import uuid
+
+src = Path(__file__).resolve().parent
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--out', required=True, type=Path, help='new private directory outside the source tree')
+parser.add_argument('--authorized-key', type=Path, help='one OpenSSH Ed25519 public key file')
+parser.add_argument('--mac', help='factory Ethernet MAC, six colon-separated octets')
+parser.add_argument('--root-uuid', type=uuid.UUID, help='enable sda3 autoboot for this ext4 UUID')
+parser.add_argument('--fallback', type=ipaddress.IPv4Interface, help='optional rescue IPv4/CIDR if DHCP fails')
+parser.add_argument('--jobs', type=int, default=4, choices=range(1, 13))
+parser.add_argument('--image', default='nasrevival-hs210-builder:local', help='trusted local Docker builder')
+parser.add_argument('--self-test', action='store_true', help='use disposable identities and QEMU fixtures only')
+args = parser.parse_args()
+out = args.out.resolve()
+if src in out.parents or out == src or out.exists():
+    parser.error('--out must be a new directory outside kernel/')
+if any(c in str(out) + str(src) for c in ':,\n'):
+    parser.error('Docker mount paths must not contain colons, commas or newlines')
+if args.self_test:
+    if any([args.mac, args.authorized_key, args.root_uuid, args.fallback]):
+        parser.error('--self-test does not take device or login parameters')
+    args.mac = '02:' + os.urandom(5).hex(':')
+    args.root_uuid = uuid.uuid4()
+else:
+    if not args.authorized_key or not args.mac:
+        parser.error('provide --authorized-key and --mac, or use --self-test')
+    if not re.fullmatch(r'(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}', args.mac):
+        parser.error('use colon-separated MAC octets')
+    args.mac = args.mac.lower()
+    mac = bytes.fromhex(args.mac.replace(':', ''))
+    if mac[0] & 1 or not any(mac):
+        parser.error('expected a nonzero unicast MAC')
+    if args.root_uuid is not None and not args.root_uuid.int:
+        parser.error('refusing nil UUID')
+    if args.fallback:
+        ip = args.fallback.ip
+        net = args.fallback.network
+        if ip.is_multicast or ip.is_loopback or ip.is_unspecified or ip.is_reserved or ip in (net.network_address, net.broadcast_address):
+            parser.error('expected a usable IPv4 host address with prefix length')
+    if not args.authorized_key.is_file() or args.authorized_key.stat().st_size > 8192:
+        parser.error('expected a small regular public key file')
+    lines = args.authorized_key.read_bytes().strip().splitlines()
+    fields = lines[0].split() if len(lines) == 1 else []
+    if len(fields) < 2 or fields[0] != b'ssh-ed25519':
+        parser.error('expected one plain OpenSSH Ed25519 public key')
+    try:
+        raw = base64.b64decode(fields[1], validate=True)
+    except ValueError:
+        parser.error('invalid public key encoding')
+    if len(raw) != 51 or not raw.startswith(b'\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20'):
+        parser.error('invalid Ed25519 public key')
+os.umask(0o077)
+out.mkdir(mode=0o700, parents=True)
+if not args.self_test:
+    (out / 'authorized_keys').write_bytes(b' '.join(fields[:2]) + b'\n')
+env = dict(MAC=args.mac, ROOT_UUID=str(args.root_uuid or ''), FALLBACK=str(args.fallback or ''),
+           JOBS=str(args.jobs), SELF_TEST=str(int(args.self_test)))
+cmd = ['docker', 'run', '--rm', '--pull=never', '--network', 'none',
+       '--cap-drop=ALL', '--security-opt=no-new-privileges', '--cpus', str(args.jobs),
+       '--user', f'{os.getuid()}:{os.getgid()}', '-v', f'{src}:/src:ro',
+       '-v', f'{out}:/board', '-w', '/board']
+for name, value in env.items():
+    cmd.extend(['-e', name + '=' + value])
+raise SystemExit(subprocess.call(cmd + [args.image, 'bash', '/src/scripts/build.sh']))
