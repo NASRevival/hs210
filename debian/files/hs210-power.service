@@ -1,0 +1,10 @@
+[Unit]
+Description=HS-210 power recovery and Wake-on-LAN
+After=hs210-net.service
+ConditionPathExists=/dev/ttyS1
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/hs210-power
+RemainAfterExit=yes
+[Install]
+WantedBy=multi-user.target

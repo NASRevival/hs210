@@ -1,0 +1,36 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(mktemp -d)"
+mkdir -p tree/{dev,sys,proc,stage}
+tar --numeric-owner -xpf /out/foreign.tar -C tree
+# The native first stage already validated and downloaded the entire dependency
+# set. Keep its exact package stanzas for debootstrap's offline pre-dependency
+# scans. Repeated emulated searches over the full archive index take minutes.
+python3 - <<'PYTHON'
+from pathlib import Path
+index, = Path("tree/var/lib/apt/lists").glob("*_binary-armel_Packages")
+wanted = {line.split()[0] for line in Path("tree/debootstrap/debpaths").read_bytes().splitlines() if line}
+stanzas = [s for s in index.read_bytes().split(b"\n\n") if s.startswith(b"Package: ") and s.split(None, 2)[1] in wanted]
+if {s.split(None, 2)[1] for s in stanzas} != wanted:
+    raise SystemExit("Package list did not match the first-stage download")
+index.write_bytes(b"\n\n".join(stanzas) + b"\n\n")
+PYTHON
+dpkg-deb -x tree/var/cache/apt/archives/busybox-static_*.deb /tmp/tools
+install -m 755 /tmp/tools/usr/bin/busybox tree/stage/
+install -m 755 /recipe/stage-init tree/stage/init
+echo hs210-native > tree/etc/hostname
+printf '127.0.0.1 localhost\n127.0.1.1 hs210-native\n::1 localhost ip6-localhost\n' > tree/etc/hosts
+: > tree/etc/resolv.conf
+mke2fs -q -t ext4 -F -d tree root.img 1536M
+truncate -s 768M export.raw
+timeout 2400 qemu-system-arm -M versatilepb -cpu arm926 -m 256M -display none -serial stdio \
+    -monitor none -no-reboot -audio none -kernel /vm/zImage -dtb /vm/versatile-pb.dtb -nic none \
+    -append 'console=ttyAMA0,115200 root=/dev/vda rootfstype=ext4 rootwait rw panic=1 init=/stage/init' \
+    -device virtio-rng-pci \
+    -drive if=none,id=root,file=root.img,format=raw,cache=unsafe -device virtio-blk-pci,drive=root \
+    -drive if=none,id=export,file=export.raw,format=raw -device virtio-blk-pci,drive=export \
+    2>&1 | tee /out/stage.log
+grep -q '^EXPORT_OK' /out/stage.log
+grep -q '^reboot: Restarting system' /out/stage.log
+gzip -1nc export.raw >/out/base.tar.gz
+rm /out/foreign.tar

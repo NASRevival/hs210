@@ -1,0 +1,22 @@
+#!/bin/sh
+set -eu
+ip link set lo up
+for count in $(seq 1 50); do
+    for interface in eth0 eth1; do
+        [ -d /sys/class/net/"$interface" ] || continue
+        ip link set "$interface" up
+        [ "$(cat /sys/class/net/"$interface"/carrier 2>/dev/null || true)" = 1 ] || continue
+        if [ -f /etc/hs210-static ]; then
+            read -r address gateway </etc/hs210-static
+            ip -4 addr replace "$address" dev "$interface"
+            ip -4 route replace default via "$gateway" dev "$interface"
+            ip -4 -brief address show "$interface"
+        else
+            busybox udhcpc -b -i "$interface" -p /run/hs210-dhcp.pid -s /usr/local/sbin/hs210-lease
+        fi
+        exit 0
+    done
+    sleep 1
+done
+echo "No Ethernet carrier" >&2
+exit 1

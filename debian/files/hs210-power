@@ -1,0 +1,15 @@
+#!/bin/sh
+# QNAP HS-210, TS-219-family PIC. Command byte from Debian qcontrol
+# 0.5.7 ts219.c and qnap-pic.h (QNAP_PICCMD_AUTOPOWER_ON = 0x48).
+set -eu
+tr '\000' '\n' </proc/device-tree/compatible | grep -Fxq 'qnap,hs-210'
+test "$(cat /sys/class/net/eth0/address)" = "$(cat /etc/hs210-power-mac)"
+test -c /dev/ttyS1
+exec 3<>/dev/ttyS1
+stty 19200 raw cs8 -cstopb -parenb -crtscts clocal -echo <&3
+printf '\110' >&3
+sleep 1
+exec 3>&-
+echo 'Sent the QNAP autopower-on command on UART1'
+/usr/sbin/ethtool -s eth0 wol g
+/usr/sbin/ethtool eth0 |grep -E '^[[:space:]]*Wake-on: g$'

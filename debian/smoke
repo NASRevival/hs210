@@ -1,0 +1,91 @@
+#!/bin/bash
+# This container is isolated. The test only opens temporary image files.
+set -euo pipefail
+(cd /input && sha256sum -c SHA256SUMS)
+cd "$(mktemp -d)"
+root=disk/.qpkg/NASRevival/native
+mkdir -p "$root" ram/{bin,dev,sys,proc,run,md,newroot}
+tar --numeric-owner --xattrs --acls -xzpf /input/debian13-hs210.tar.gz -C "$root"
+test ! -e "$root/etc/hs210-native-enabled"
+test ! -s "$root/etc/machine-id"
+test "$(stat -c %u:%a "$root/srv/pbs")" = 0:0
+test "$(stat -c %u:%a "$root/root/.ssh/authorized_keys")" = 0:600
+ssh-keygen -lf "$root/root/.ssh/authorized_keys" >/dev/null
+ssh-keygen -q -t ed25519 -N '' -f guest
+install -m 600 guest.pub "$root/root/.ssh/authorized_keys"
+# Map only the throwaway copy to the documentation network.
+if [[ -f $root/etc/hs210-static ]]; then
+    echo '192.0.2.15/24 192.0.2.2' > "$root/etc/hs210-static"
+fi
+install -m 755 "$root/usr/bin/busybox" ram/bin/
+install -m 755 /recipe/smoke-init ram/init
+(cd ram && find . -print0 | cpio --null -o -H newc 2>/dev/null | gzip -1n > ../init.gz)
+mke2fs -q -t ext4 -F -N 170000 -d disk system.img 1024M
+extra=()
+if grep -q '^UUID=' "$root/etc/fstab"; then
+    uuid=$(awk '/^UUID=/ {print substr($1,6)}' "$root/etc/fstab")
+    truncate -s 512M left.img right.img
+    mkfs.btrfs -q -U "$uuid" -d raid1 -m raid1 left.img right.img
+    for side in left right; do
+        extra+=(-drive "if=none,id=$side,file=$side.img,format=raw" -device "virtio-blk-pci,drive=$side")
+    done
+fi
+timeout 600 qemu-system-arm -M versatilepb -cpu arm926 -m 256M -display none -serial stdio \
+    -monitor none -no-reboot -audio none -kernel /vm/zImage -dtb /vm/versatile-pb.dtb -initrd init.gz \
+    -append 'console=ttyAMA0,115200 rdinit=/init net.ifnames=0 panic=1 systemd.show_status=1' \
+    -device virtio-rng-pci \
+    -netdev 'user,id=n0,net=192.0.2.0/24,restrict=on,hostfwd=tcp:127.0.0.1:22525-192.0.2.15:2222' \
+    -net nic,model=smc91c111,netdev=n0 -drive if=none,id=root,file=system.img,format=raw \
+    -device virtio-blk-pci,drive=root "${extra[@]}" >boot.log 2>&1 &
+emulator=$!
+trap 'rc=$?; kill "$emulator" 2>/dev/null || :; if (( rc )); then tail -60 boot.log; fi' EXIT
+client=(ssh -F /dev/null -i guest -o HostKeyAlias=hs210-native -o UserKnownHostsFile=/input/known_hosts
+        -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=5 -p 22525 root@127.0.0.1)
+for n in {1..100}; do
+    kill -0 "$emulator"
+    if "${client[@]}" true 2>/dev/null; then break; fi
+    sleep 2
+done
+"${client[@]}" 'sh -se' <<'GUEST'
+test "$(id -u)" = 0
+test "$(cat /proc/1/comm)" = systemd
+test "$(dpkg --print-architecture)" = armel
+test -z "$(dpkg --audit)"
+cat /etc/debian_version
+ip -4 -brief address
+grep -q ' /.qpkg/NASRevival/native / ' /proc/1/mountinfo
+for s in hs210-net hs210-dropbear; do systemctl is-active "$s"; done
+test "$(systemctl is-enabled serial-getty@ttyS1.service || true)" = masked
+test "$(systemctl is-enabled smartmontools.service)" = enabled
+f=$(mktemp /root/.write.XXXXXX)
+echo PASS >"$f"
+grep -qx PASS "$f"
+rm "$f"
+echo HS210_ROOT_SSH_OK
+if grep -q '^UUID=' /etc/fstab; then
+    systemctl is-active srv-pbs.mount
+    test "$(findmnt -no FSTYPE /srv/pbs)" = btrfs
+    btrfs filesystem df /srv/pbs | grep -i 'data, raid1'
+    btrfs filesystem df /srv/pbs | grep -i 'metadata, raid1'
+    echo HS210_MIRROR_OK
+fi
+if [ -x /usr/bin/proxmox-backup-manager ]; then
+    for n in $(seq 1 180); do
+        if systemctl is-active --quiet proxmox-backup-proxy; then break; fi
+        sleep 1
+    done
+    for s in proxmox-backup proxmox-backup-proxy; do
+        systemctl is-active "$s" || { journalctl -u "$s" -n 25 --no-pager; exit 1; }
+    done
+    busybox wget -T 10 -qO- http://127.0.0.1:82/
+    printf 'GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' |
+        timeout 30 openssl s_client -connect 127.0.0.1:8007 -quiet > /tmp/response 2>/dev/null || true
+    grep 'HTTP/1.1 200' /tmp/response
+    grep -i 'title>' /tmp/response
+    proxmox-backup-manager datastore list --output-format json
+    echo HS210_PBS_OK
+fi
+systemctl --failed --no-pager
+test -z "$(systemctl list-units --plain --state=failed --no-legend)"
+echo HS210_VM_OK
+GUEST

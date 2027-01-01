@@ -1,0 +1,19 @@
+[Unit]
+Description=Proxmox Backup HTTPS proxy on the HS-210
+Wants=network-online.target proxmox-backup.service
+After=network.target proxmox-backup.service
+RequiresMountsFor=/run/proxmox-backup
+
+[Service]
+Type=notify
+ExecStart=/usr/lib/arm-linux-gnueabi/proxmox-backup/proxmox-backup-proxy
+ExecReload=/bin/kill -HUP $MAINPID
+PIDFile=/run/proxmox-backup/proxy.pid
+User=backup
+Group=backup
+TimeoutStartSec=300
+Restart=on-failure
+RestartSec=8
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,16 @@
+#!/bin/busybox sh
+# QEMU fixture only. No board-specific initialization.
+set -eu
+export PATH=/bin
+busybox mount -t devtmpfs devtmpfs /dev
+exec </dev/console >/dev/console 2>&1
+busybox mount -t proc proc /proc
+busybox mount -t sysfs sysfs /sys
+busybox mount -t tmpfs -o mode=755,size=48m tmpfs /run
+for n in $(busybox seq 1 30); do test ! -b /dev/vda || break; busybox sleep 1; done
+busybox mount -t ext4 -o rw /dev/vda /md
+busybox mount -o bind /md/.qpkg/NASRevival/native /newroot
+busybox umount /md
+test -x /newroot/sbin/init
+for fs in run sys dev proc; do busybox mount -o move "/$fs" "/newroot/$fs"; done
+exec busybox switch_root /newroot /sbin/init

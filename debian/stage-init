@@ -1,0 +1,37 @@
+#!/bin/sh
+# PID 1 on an isolated ARM926 VM. Both virtio drives are temporary files.
+set -eu
+export HOME=/root TERM=linux LC_ALL=C PATH=/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive
+trap 'echo STAGE_FAILED; tail -35 /debootstrap/debootstrap.log || :; sync; /stage/busybox reboot -f' EXIT
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mkdir -p /dev/pts /dev/shm
+mount -t devpts devpts /dev/pts
+mount -t tmpfs tmpfs /run
+ARCH_ALL_SUPPORTED=0 /debootstrap/debootstrap --second-stage
+test "$(dpkg --print-architecture)" = armel
+test "$(id -u backup):$(id -g backup)" = 34:34
+dpkg --audit >/tmp/audit
+test ! -s /tmp/audit || { cat /tmp/audit; exit 1; }
+rm -f /var/lib/apt/lists/*_*
+apt-get check
+test -x /sbin/init
+test -x /usr/sbin/dropbear
+test -x /usr/sbin/smartctl
+test -x /usr/bin/busybox
+test -x /usr/sbin/ethtool
+command -v btrfs
+dpkg-query -W -f='${Package}\t${Architecture}\t${Version}\n' >/var/lib/hs210-packages.tsv
+apt-get clean
+rm -f /tmp/audit /var/lib/systemd/random-seed /var/lib/dbus/machine-id
+: >/etc/machine-id
+ln -s /etc/machine-id /var/lib/dbus/machine-id
+for p in /dev/pts /dev/shm /sys /proc /run; do umount "$p" 2>/dev/null || :; done
+sync
+tar --numeric-owner --one-file-system --xattrs --acls \
+ --exclude='./stage' --exclude='./lost+found' --exclude='./root/.ssh' --exclude='./home/*/.ssh' \
+ --exclude='./etc/ssh/ssh_host_*' --exclude='./etc/dropbear/*key*' --exclude='./etc/ssl/private/*' -C / -cf /dev/vdb .
+sync
+echo EXPORT_OK
+trap - EXIT
+exec /usr/bin/busybox reboot -f

@@ -1,0 +1,11 @@
+#!/bin/bash
+set -euo pipefail
+if [[ $# != 1 ]]; then echo "Usage: debian/test OUTPUT" >&2; exit 2; fi
+out=$(realpath -e -- "$1")
+here=$(cd "$(dirname "$0")" && pwd -P)
+docker build -t hs210-public-rootfs-test:trixie - <<'DOCKER'
+FROM hs210-public-rootfs:trixie
+RUN apt-get update && apt-get install -y --no-install-recommends btrfs-progs
+DOCKER
+exec docker run --rm --network none -v "$here:/recipe:ro" -v "$out:/input:ro" \
+    hs210-public-rootfs-test:trixie /recipe/smoke

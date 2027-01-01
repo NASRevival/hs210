@@ -1,0 +1,14 @@
+[Unit]
+Description=HS-210 wired network
+After=systemd-udev-trigger.service
+Wants=network.target
+Before=network.target
+StartLimitIntervalSec=0
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/hs210-net
+Restart=on-failure
+RestartSec=5
+[Install]
+WantedBy=multi-user.target

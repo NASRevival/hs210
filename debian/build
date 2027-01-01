@@ -1,0 +1,30 @@
+#!/bin/bash
+# Host entry point. Nothing below is installed on the host.
+set -euo pipefail
+umask 077
+if [[ $# != 2 ]]; then echo 'Usage: debian/build administrator.pub NEW-PRIVATE-OUTPUT' >&2; exit 2; fi
+here=$(cd "$(dirname "$0")" && pwd -P)
+pub=$(realpath -e -- "$1")
+out=$(realpath -m -- "$2")
+[[ -f $pub && ! -e $out && $out != "$here" && $out != "$here/"* ]] ||
+    { echo "Supply a public key and a new output directory outside debian/" >&2; exit 2; }
+options=()
+if [[ -n ${PBS_TARBALL:-} ]]; then
+    pbs=$(realpath -e -- "$PBS_TARBALL")
+    [[ -s $pbs && -f $pbs ]]
+    options+=(-v "$pbs:/overlay.tar.gz:ro")
+fi
+export IP_CIDR=${IP_CIDR:-} GATEWAY=${GATEWAY:-} DNS=${DNS:-}
+export POWER_MAC=${POWER_MAC:-} PBS_UUID=${PBS_UUID:-} TIME_ZONE=${TIME_ZONE:-UTC}
+python3 "$here/validate.py" "$pub"
+mkdir -m 700 -- "$out"
+image=hs210-public-rootfs:trixie
+docker build -t "$image" "$here"
+run=(docker run --rm -v "$here:/recipe:ro" -v "$out:/out")
+"${run[@]}" "$image" /recipe/bootstrap
+"${run[@]}" --network none "$image" /recipe/stage
+"${run[@]}" --network none -v "$pub:/administrator.pub:ro" "${options[@]}" \
+    -e IP_CIDR -e GATEWAY -e DNS -e POWER_MAC -e PBS_UUID -e TIME_ZONE \
+    "$image" /recipe/package "$(id -u)" "$(id -g)"
+(cd "$out" && sha256sum -c SHA256SUMS)
+echo "Private native rootfs ready in $out"
